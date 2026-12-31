@@ -1,4 +1,4 @@
-# CrispASR 转写工作室 (crispasr_studio.py)
+# CrispASR 转写工作室 (crispasr-studio.py)
 
  在 crispasr 音频转写功能基础上, 实现"边转写边听边改"的一体化流程:
 
