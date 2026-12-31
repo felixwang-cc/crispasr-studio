@@ -60,8 +60,9 @@ SRT_TIME = re.compile(
 
 #逐行解析crispasr命令行输出中的文本
 #如：[00:00:00.000 --> 00:00:11.000]  这1988年以来投票项就必须是透明的。
+# 【修改】兼容点号与逗号毫秒, 提高对两种输出格式的鲁棒性。
 LOG_SRT = re.compile(
-    r'\[(\d+):(\d+):(\d+)\.(\d+)\s*-->\s*(\d+):(\d+):(\d+)\.(\d+)\]\s*(.*)')
+    r'\[(\d+):(\d+):(\d+)[.,](\d+)\s*-->\s*(\d+):(\d+):(\d+)[.,](\d+)\]\s*(.*)')
 
 
 # ---------------------------------------------------------------- 流式 SRT 解析
@@ -147,7 +148,7 @@ class OptionsDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.setWindowTitle("VAD参数设置")
         self.resize(400, 300)
-        
+
         # 定义默认值
         self.defaults = {
             'vt': 0.50,
@@ -157,13 +158,13 @@ class OptionsDialog(QtWidgets.QDialog):
             'vp': 30,
             'vo': 0.10
         }
-        
+
         self.init_ui()
-        
+
     def init_ui(self):
         layout = QtWidgets.QVBoxLayout(self)
         form_layout = QtWidgets.QFormLayout()
-        
+
         # 1. VAD Threshold (-vt)
         self.spin_vt = QtWidgets.QDoubleSpinBox()
         self.spin_vt.setRange(0.0, 1.0)
@@ -171,21 +172,21 @@ class OptionsDialog(QtWidgets.QDialog):
         self.spin_vt.setValue(self.defaults['vt'])
         self.spin_vt.setDecimals(2)
         form_layout.addRow("-vt (Threshold [0.0-1.0]):", self.spin_vt)
-        
+
         # 2. Min Speech Duration ms (-vspd)
         self.spin_vspd = QtWidgets.QSpinBox()
         self.spin_vspd.setRange(0, 10000)
         self.spin_vspd.setSingleStep(50)
         self.spin_vspd.setValue(self.defaults['vspd'])
         form_layout.addRow("-vspd (Min Speech ms):", self.spin_vspd)
-        
+
         # 3. Min Silence Duration ms (-vsd)
         self.spin_vsd = QtWidgets.QSpinBox()
         self.spin_vsd.setRange(0, 10000)
         self.spin_vsd.setSingleStep(10)
         self.spin_vsd.setValue(self.defaults['vsd'])
         form_layout.addRow("-vsd (Min Silence ms):", self.spin_vsd)
-        
+
         # 4. Max Speech Duration s (-vmsd)
         self.spin_vmsd = QtWidgets.QDoubleSpinBox()
         self.spin_vmsd.setRange(0, 86400) # 最大24小时
@@ -193,14 +194,14 @@ class OptionsDialog(QtWidgets.QDialog):
         self.spin_vmsd.setValue(self.defaults['vmsd'])
         self.spin_vmsd.setSpecialValueText("Infinity (Max)")
         form_layout.addRow("-vmsd (Max Speech s):", self.spin_vmsd)
-        
+
         # 5. Speech Pad ms (-vp)
         self.spin_vp = QtWidgets.QSpinBox()
         self.spin_vp.setRange(0, 1000)
         self.spin_vp.setSingleStep(10)
         self.spin_vp.setValue(self.defaults['vp'])
         form_layout.addRow("-vp (Speech Pad ms):", self.spin_vp)
-        
+
         # 6. Samples Overlap s (-vo)
         self.spin_vo = QtWidgets.QDoubleSpinBox()
         self.spin_vo.setRange(0.0, 5.0)
@@ -208,22 +209,22 @@ class OptionsDialog(QtWidgets.QDialog):
         self.spin_vo.setValue(self.defaults['vo'])
         self.spin_vo.setDecimals(2)
         form_layout.addRow("-vo (Overlap s):", self.spin_vo)
-        
+
         layout.addLayout(form_layout)
-        
+
         # 按钮盒
         button_box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         button_box.accepted.connect(self.accept)
         button_box.rejected.connect(self.reject)
         layout.addWidget(button_box)
-        
+
     def get_options(self):
         """
         生成命令行参数字符串
         返回格式: "-vt 0.50 -vspd 250 ..."
         """
         options = []
-        
+
         # 获取值
         vt = self.spin_vt.value()
         vspd = self.spin_vspd.value()
@@ -231,23 +232,18 @@ class OptionsDialog(QtWidgets.QDialog):
         vmsd = self.spin_vmsd.value()
         vp = self.spin_vp.value()
         vo = self.spin_vo.value()
-        
+
         # 构建参数列表
-        # 注意：根据具体后端程序的要求，可能需要去除尾随零或格式化
         options.append(f"-vt {vt:.2f}")
         options.append(f"-vspd {vspd}")
         options.append(f"-vsd {vsd}")
-        
-        # 对于 FLT_MAX 的情况，如果值是默认的极大值，可以选择不传或者传一个很大的数
-        # 这里假设后端接受浮点数
         if vmsd >= 3600:
-             options.append(f"-vmsd {vmsd:.1f}") # 或者根据需要改为 "inf"
+            options.append(f"-vmsd {vmsd:.1f}")
         else:
-             options.append(f"-vmsd {vmsd:.1f}")
-             
+            options.append(f"-vmsd {vmsd:.1f}")
         options.append(f"-vp {vp}")
         options.append(f"-vo {vo:.2f}")
-        
+
         return " ".join(options)
 
 # ---------------------------------------------------------------- 后台转写线程
@@ -380,7 +376,6 @@ class Player(QtCore.QObject):
                 self.media.setPosition(self._seg_start)
                 self.media.play()
             else:
-                #self.media.pause()
                 self.stop_at = -1
         self.positionChanged.emit(pos)
 
@@ -422,9 +417,12 @@ class Studio(QtWidgets.QMainWindow):
         self.play_path = None        # 交给播放器的(可能是临时)路径
         self._seg_durations = {}     # audio path -> ms (从播放获取)
         self._rows_playing = -1
-        self._hl_row=-1 
+        self._hl_row = -1
         self._closing = False
-        self._temp_files = set() # 记录临时文件以便清理
+        self._temp_files = set()     # 记录临时文件以便清理
+
+        # 【修改】常驻 SRT 流式解析器: 用于解析标准 SRT 块输出。
+        self._srt_parser = SrtStreamParser()
 
         # player 必须在构建 UI 之前实例化: _build_player 里音量条
         # 直接引用 self.player.set_volume(非 lambda), 若延后创建会 AttributeError。
@@ -454,15 +452,12 @@ class Studio(QtWidgets.QMainWindow):
 
         self.statusBar().showMessage('就绪: 添加音频 -> 设置参数 -> 开始转写。')
 
-
     def _build_left(self):
         box = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(box)
         v.setContentsMargins(0, 0, 0, 0)
 
-
         # 音频列表
-
         v.addWidget(QtWidgets.QLabel('音频队列:'))
         self.files = QtWidgets.QListWidget()
         self.files.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
@@ -489,14 +484,11 @@ class Studio(QtWidgets.QMainWindow):
 
         v.addWidget(box2)
 
-
-
         # 参数面板
         grp = QtWidgets.QGroupBox('转写设置')
         g = QtWidgets.QGridLayout(grp)
         g.setHorizontalSpacing(10)
         g.setVerticalSpacing(4)
-
 
         self.model = QtWidgets.QLineEdit('')
         self.model.setPlaceholderText('模型文件名/路径')
@@ -505,7 +497,7 @@ class Studio(QtWidgets.QMainWindow):
 
         self.backend = QtWidgets.QComboBox()
         self.backend.addItems(GPU_BACKENDS)
-        self.nthreads =QtWidgets.QComboBox()
+        self.nthreads = QtWidgets.QComboBox()
         self.nthreads.addItems(['1','2','4','8','16'])
         self.nthreads.setCurrentText('4')
 
@@ -529,18 +521,17 @@ class Studio(QtWidgets.QMainWindow):
 
         add(2, 0, 'VAD模型', self.vad_model)
 
-        g.addWidget(self.btn_options,2,2,1,2)
+        g.addWidget(self.btn_options, 2, 2, 1, 2)
 
         g.addWidget(QtWidgets.QLabel('文本提示'), 3, 0)
         self.prompt = QtWidgets.QLineEdit('')
         self.prompt.setPlaceholderText("输入上下文提示文本，部分模型可能不支持")
-        g.addWidget(self.prompt, 3, 1,1,4)
-        
+        g.addWidget(self.prompt, 3, 1, 1, 4)
+
         g.addWidget(QtWidgets.QLabel('自定义'), 4, 0)
         self.custom_args = QtWidgets.QLineEdit('')
         self.custom_args.setPlaceholderText("输入额外的命令行参数")
-        g.addWidget(self.custom_args, 4, 1,1,4)
-
+        g.addWidget(self.custom_args, 4, 1, 1, 4)
 
         v.addWidget(grp)
 
@@ -627,8 +618,7 @@ class Studio(QtWidgets.QMainWindow):
         class MultiLineDelegate(QtWidgets.QStyledItemDelegate):
             def createEditor(self, parent, option, index):
                 editor = QtWidgets.QPlainTextEdit(parent)
-                editor.setMinimumHeight(60) 
-                # 允许 Ctrl+Enter 换行，Enter 提交
+                editor.setMinimumHeight(60)
                 return editor
 
             def setEditorData(self, editor, index):
@@ -669,12 +659,12 @@ class Studio(QtWidgets.QMainWindow):
         for w in (self.btn_play, self.btn_stop2, self.btn_back5,
                   self.btn_fwd5, self.slider, self.time_lbl):
             w.setMaximumHeight(28)
-        g.addWidget(self.btn_play,0,0)
-        g.addWidget(self.btn_stop2,0,1)
-        g.addWidget(self.btn_back5,0,2)
-        g.addWidget(self.btn_fwd5,0,3)
+        g.addWidget(self.btn_play, 0, 0)
+        g.addWidget(self.btn_stop2, 0, 1)
+        g.addWidget(self.btn_back5, 0, 2)
+        g.addWidget(self.btn_fwd5, 0, 3)
         g.addWidget(self.slider, 1, 0, 1, 3)
-        g.addWidget(self.time_lbl, 1,3, 1,1)
+        g.addWidget(self.time_lbl, 1, 3, 1, 1)
 
         if not HAS_MEDIA:
             self.btn_play.setEnabled(False)
@@ -727,11 +717,10 @@ class Studio(QtWidgets.QMainWindow):
 
     def _clear(self):
         self.files.clear()
-        self.play_path =None
+        self.play_path = None
         self.current_audio = None
         self.player.stop()
         self._reset_segments()
-
 
     def _on_file_selected(self, it):
         p = it.data(QtCore.Qt.UserRole)
@@ -740,26 +729,23 @@ class Studio(QtWidgets.QMainWindow):
             self._load_player(p)
             self.statusBar().showMessage('已选中音频: ' + p)
 
-
-    def _vad_changed(self,text):
-        if text =="disable":
+    def _vad_changed(self, text):
+        if text == "disable":
             self.btn_options.setEnabled(False)
         else:
             self.btn_options.setEnabled(True)
 
     def _options(self):
         dialog = OptionsDialog()
-        
         if dialog.exec_() == QtWidgets.QDialog.Accepted:
-            self.custom_args.setText( dialog.get_options())
-        return 
+            self.custom_args.setText(dialog.get_options())
+        return
 
     # ---------------------------------------------------- 播放器接线
     def _load_player(self, path):
         self.play_path = path
         if self.player.available:
             self.player.load(path)
-
 
     def _toggle_play(self):
         if not self.player.available:
@@ -785,7 +771,6 @@ class Studio(QtWidgets.QMainWindow):
         self.btn_play.setText('播放')
         self.player.seek(0)
 
-
     def _nudge(self, delta_ms):
         if not self.player.available:
             return
@@ -795,8 +780,6 @@ class Studio(QtWidgets.QMainWindow):
     def _on_seg_clicked(self, item):
         if not self.cb_click_play.isChecked():
             return
-        # 文本列(第3列)点击留给双击编辑, 不触发跳转播放;
-        # 点击序号/开始/结束列才播放该段, 避免"边播边编辑"互相干扰。
         if item.column() == 3:
             return
         self._play_segment(item.row())
@@ -824,7 +807,7 @@ class Studio(QtWidgets.QMainWindow):
         if self._rows_playing >= 0:
             self._play_segment(self._rows_playing)
 
-    def _highlight(self, row):        
+    def _highlight(self, row):
         HL_BG = QtGui.QColor(210, 232, 255)
         for r in (self._hl_row, row):
             if r is None or r < 0 or r >= self.table.rowCount():
@@ -837,17 +820,15 @@ class Studio(QtWidgets.QMainWindow):
                 f.setBold(r == row)
                 it.setFont(f)
                 it.setBackground(HL_BG if (r == row) else QtGui.QBrush())
-        self._hl_row=row
+        self._hl_row = row
 
     # ---------------------------------------------------- 播放联动高亮
     def _on_position(self, pos):
         self.slider.setValue(pos)
         dur = self.slider.maximum()
         self.time_lbl.setText('%s / %s' % (fmt_ms(pos), fmt_ms(dur)))
-        # 高亮覆盖当前时间的段
         if not self.segments:
             return
-
         if self.player.media.state() != QMediaPlayer.PlayingState:
             return
 
@@ -859,26 +840,25 @@ class Studio(QtWidgets.QMainWindow):
         if row >= 0 and row != self._rows_playing:
             self._rows_playing = row
             self._highlight(row)
-            item =self.table.item(row,0)
+            item = self.table.item(row, 0)
             if item:
                 self.table.scrollToItem(item)
 
-
     # ---------------------------------------------------- 开始/停止转写
     def _start(self):
-
         if self.worker is not None:
             return
         if self.files.count() == 0:
             QtWidgets.QMessageBox.warning(self, APP_TITLE, '请先添加音频文件。')
             return
-        # 选第一个未完成的文件 (简化: 用当前选中, 没选则第一个)
         it = self.files.currentItem() or self.files.item(0)
         audio = it.data(QtCore.Qt.UserRole)
         self.current_audio = audio
         self._load_player(audio)
         # 清空旧分段
         self._reset_segments()
+        # 【修改】每次转写重置 SRT 流式解析器
+        self._srt_parser = SrtStreamParser()
 
         exe = self._resolve_exe()
         if not exe:
@@ -910,11 +890,8 @@ class Studio(QtWidgets.QMainWindow):
         # 关键: -osrt 写文件, --flush-after 1 让每段实时刷 stdout 供流式解析。
         a = []
         a += ['-f', audio]
-        # -osrt 输出 SRT 文件; --flush-after 1 让每段实时刷 stdout 供流式解析;
-        # -of 指定输出基名(crispasr 自动加 .srt)。stdout 为主通道, 文件兜底。
         a += ['-osrt', '-otxt']
         a += ['--flush-after', '1']
-
 
         mdl = self.model.text().strip()
         if mdl:
@@ -925,20 +902,19 @@ class Studio(QtWidgets.QMainWindow):
         if self.backend.currentText() != 'auto':
             a += ['--gpu-backend', self.backend.currentText()]
 
-        nt= self.nthreads.currentText()
-
+        nt = self.nthreads.currentText()
         if nt != '4':
-            a += ['-t',nt]
+            a += ['-t', nt]
 
         vm = self.vad_model.currentText().strip()
         if vm != 'disable':
-            a += ['--vad','--vad-model', vm]
+            a += ['--vad', '--vad-model', vm]
 
         pt = self.prompt.text().strip()
         if vm != '':
             a += ['--prompt', pt]
 
-        ca= self.custom_args.text().strip()
+        ca = self.custom_args.text().strip()
         if ca != '':
             try:
                 custom_args_list = shlex.split(ca)
@@ -950,24 +926,38 @@ class Studio(QtWidgets.QMainWindow):
 
     # ---------------------------------------------------- 接收 stdout 行
     def _on_line(self, line):
-        # 按行匹配 LOG_SRT 
+        # 【修改】同时兼容两种 crispasr 输出:
+        #   (A) 单行带方括号时间戳: [00:00:00.000 --> 00:00:11.000] 文本
+        #   (B) 标准 SRT 块: 序号行 / 时间行 / 文本行 / 空行
         self._log(line)
 
+        # 通道 A: 单行格式
         m = LOG_SRT.match(line)
-
-        if m :
-            #hh:mm:ss.msec 转换为毫秒值
-            start = int(m.group(1))*3600000+int(m.group(2))*60000+int(m.group(3))*1000+int(m.group(4).ljust(3,'0')[:3])
-            end   = int(m.group(5))*3600000+int(m.group(6))*60000+int(m.group(7))*1000+int(m.group(8).ljust(3,'0')[:3])
-
-            self._append_segment({
+        if m:
+            start = (int(m.group(1)) * 3600000 + int(m.group(2)) * 60000
+                     + int(m.group(3)) * 1000
+                     + int(m.group(4).ljust(3, '0')[:3]))
+            end = (int(m.group(5)) * 3600000 + int(m.group(6)) * 60000
+                   + int(m.group(7)) * 1000
+                   + int(m.group(8).ljust(3, '0')[:3]))
+            text = (m.group(9) or '').strip()
+            if text:
+                self._append_segment({
                     'start': start,
                     'end': end,
-                    'text': m.group(9),
+                    'text': text,
                     'idx': self.table.rowCount(),
                 })
+            return
 
-
+        # 通道 B: 标准 SRT 块, 喂给常驻流式解析器
+        for seg in self._srt_parser.feed(line):
+            self._append_segment({
+                'start': seg['start'],
+                'end': seg['end'],
+                'text': seg['text'],
+                'idx': self.table.rowCount(),
+            })
 
     def _append_segment(self, seg):
         self.segments.append(seg)
@@ -989,7 +979,6 @@ class Studio(QtWidgets.QMainWindow):
 
         self.table.resizeRowsToContents()
 
-        # 非播放音频时，自动滚到底
         st = self.player.state()
         current_item = self.table.currentItem()
         is_editing = current_item and (current_item.flags() & QtCore.Qt.ItemIsEditable)
@@ -997,9 +986,15 @@ class Studio(QtWidgets.QMainWindow):
         if st != QMediaPlayer.PlayingState and not is_editing:
             self.table.scrollToBottom()
 
-
     def _on_finished(self, code):
-
+        # 【修改】收尾: 处理末尾无空行的最后一段(标准 SRT 块通道)。
+        for seg in self._srt_parser.finish():
+            self._append_segment({
+                'start': seg['start'],
+                'end': seg['end'],
+                'text': seg['text'],
+                'idx': self.table.rowCount(),
+            })
         self._log('[转写结束, 退出码 %d, 共 %d 段]' % (code, len(self.segments)))
 
         self._cleanup_thread()
@@ -1022,7 +1017,6 @@ class Studio(QtWidgets.QMainWindow):
         self.table.setRowCount(0)
         self._rows_playing = -1
         self._hl_row = -1
-
 
     # ---------------------------------------------------- 导入已有 SRT 校对
     def _import_srt(self):
@@ -1053,7 +1047,6 @@ class Studio(QtWidgets.QMainWindow):
             return
         base = self.current_audio or os.getcwd()
         stem = os.path.splitext(base)[0]
-        # 从表格读当前(含用户编辑)文本
         rows = self._read_rows()
         if kind == 'srt':
             out = stem + '.corrected.srt'
@@ -1092,11 +1085,9 @@ class Studio(QtWidgets.QMainWindow):
 
     # ---------------------------------------------------- 工具
     def _resolve_exe(self):
-
-        v=APP_EXE
+        v = APP_EXE
         if os.path.isfile(v):
             return v
-        # PATH 查找
         for d in os.environ.get('PATH', '').split(os.pathsep):
             cand = os.path.join(d, v)
             if os.path.isfile(cand):
@@ -1105,11 +1096,9 @@ class Studio(QtWidgets.QMainWindow):
                 return cand + '.exe'
         return v if v.endswith('.exe') else None
 
-
     def _out_path(self, audio, ext):
         stem = os.path.splitext(audio)[0]
         return stem + ext if ext == '.srt' else stem + '.studio' + ext
-
 
     def _log(self, msg):
         self.log_view.appendPlainText('[%s] %s' % (time.strftime('%H:%M:%S'), msg))
@@ -1149,7 +1138,7 @@ class Studio(QtWidgets.QMainWindow):
         self.lang.setCurrentText(data.get('lang', self.lang.currentText()))
         self.backend.setCurrentText(data.get('backend', self.backend.currentText()))
         self.nthreads.setCurrentText(data.get('nthreads', self.nthreads.currentText()))
-        self.custom_args.setText(data.get('custom_args',''))
+        self.custom_args.setText(data.get('custom_args', ''))
         self.vad_model.setCurrentText(data.get('vad_model', 'disable'))
 
         self.cb_loop.setChecked(bool(data.get('loop', False)))
@@ -1169,7 +1158,6 @@ class Studio(QtWidgets.QMainWindow):
             self.thread.quit()
             self.thread.wait(3000)
 
-        # 【清理】删除临时文件
         for f in self._temp_files:
             try:
                 if os.path.exists(f):
